@@ -1,0 +1,46 @@
+name: Build COMPASS PRO from ZIP
+on: [push, workflow_dispatch]
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Find, extract and locate project
+        id: project
+        run: |
+          set -euo pipefail
+          mapfile -d '' zips < <(find . -type f -iname '*compass*.zip' -not -path './.git/*' -print0)
+          if [ "${#zips[@]}" -ne 1 ]; then
+            echo "::error::Need exactly one COMPASS ZIP in the repository, found ${#zips[@]}: ${zips[*]-}"
+            exit 1
+          fi
+          echo "Using ${zips[0]}"
+          work="$(mktemp -d)"
+          unzip -q "${zips[0]}" -d "$work"
+          dirs=()
+          while IFS= read -r -d '' f; do
+            d="$(dirname "$f")"
+            if grep -qs 'com\.compasspro' "$d"/app/build.gradle*; then dirs+=("$d"); fi
+          done < <(find "$work" -type f \( -name settings.gradle.kts -o -name settings.gradle \) -print0)
+          if [ "${#dirs[@]}" -ne 1 ]; then
+            echo "::error::Need exactly one com.compasspro project in the ZIP, found ${#dirs[@]}"
+            find "$work" -maxdepth 3
+            exit 1
+          fi
+          echo "dir=${dirs[0]}" >> "$GITHUB_OUTPUT"
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: '17' }
+      - uses: android-actions/setup-android@v3
+      - run: sdkmanager "platforms;android-35" "build-tools;35.0.0"
+      - uses: gradle/actions/setup-gradle@v4
+        with: { gradle-version: '8.10.2' }
+      - name: Test and build
+        working-directory: ${{ steps.project.outputs.dir }}
+        run: |
+          gradle wrapper --gradle-version 8.10.2
+          ./gradlew testDebugUnitTest assembleDebug --stacktrace
+      - uses: actions/upload-artifact@v4
+        with:
+          name: COMPASS-PRO-APK
+          path: ${{ steps.project.outputs.dir }}/app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
