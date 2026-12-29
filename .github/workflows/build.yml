@@ -31,7 +31,6 @@ jobs:
           echo "name=$name-APK" >> "$GITHUB_OUTPUT"
       - uses: actions/setup-java@v4
         with: { distribution: temurin, java-version: '17' }
-      - uses: android-actions/setup-android@v3
       - uses: gradle/actions/setup-gradle@v4
         with: { gradle-version: '${{ steps.project.outputs.gradle }}' }
       - name: Build APK
