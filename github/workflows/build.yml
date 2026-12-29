@@ -1,0 +1,53 @@
+name: ZIP to APK
+on: [push, workflow_dispatch]
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with: { fetch-depth: 0 }
+      - name: Find ZIP and open it
+        id: project
+        shell: bash
+        run: |
+          set -eu
+          zip=""; newest=0
+          while IFS= read -r -d '' f; do
+            t=$(git log -1 --format=%ct -- "$f" 2>/dev/null || true)
+            if [ "${t:-0}" -ge "$newest" ]; then newest=${t:-0}; zip="$f"; fi
+          done < <(find . -type f -iname '*.zip' -not -path './.git/*' -print0)
+          if [ -z "$zip" ]; then echo "::error::Repository te kono ZIP nei"; exit 1; fi
+          echo "ZIP: $zip"
+          work=$(mktemp -d)
+          unzip -q -o "$zip" -d "$work"
+          settings=$(find "$work" -type f \( -name settings.gradle -o -name settings.gradle.kts \) -not -path '*/__MACOSX/*' | awk -F/ '{print NF "\t" $0}' | sort -n | head -n1 | cut -f2-)
+          if [ -z "$settings" ]; then echo "::error::ZIP er vitore Android project (settings.gradle) nei"; find "$work" -maxdepth 3; exit 1; fi
+          dir=$(dirname "$settings")
+          ver=$(grep -ohE 'gradle-[0-9.]+-(bin|all)' "$dir/gradle/wrapper/gradle-wrapper.properties" 2>/dev/null | head -n1 | cut -d- -f2 || true)
+          name=$(basename "$zip"); name=${name%.*}
+          name=$(printf '%s' "$name" | tr -c 'A-Za-z0-9._-' '-')
+          echo "dir=$dir" >> "$GITHUB_OUTPUT"
+          echo "gradle=${ver:-8.10.2}" >> "$GITHUB_OUTPUT"
+          echo "name=$name-APK" >> "$GITHUB_OUTPUT"
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: '17' }
+      - uses: android-actions/setup-android@v3
+      - uses: gradle/actions/setup-gradle@v4
+        with: { gradle-version: '${{ steps.project.outputs.gradle }}' }
+      - name: Build APK
+        shell: bash
+        working-directory: ${{ steps.project.outputs.dir }}
+        run: |
+          set -o pipefail
+          gradle assembleDebug --stacktrace 2>&1 | tee "$RUNNER_TEMP/build.log"
+      - name: Show errors
+        if: failure()
+        run: |
+          if [ -f "$RUNNER_TEMP/build.log" ]; then
+            { echo '### Build error'; echo '```'; grep -E -A6 '^e: |error:|What went wrong' "$RUNNER_TEMP/build.log" | head -n 60; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          fi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.project.outputs.name }}
+          path: ${{ steps.project.outputs.dir }}/**/build/outputs/apk/debug/*.apk
+          if-no-files-found: error
